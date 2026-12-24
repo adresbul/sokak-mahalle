@@ -1977,7 +1977,7 @@
     }
 
     .ke-serit {
-      height: 7px;
+      height: 12px;
       border-radius: 1rem 1rem 0 0;
       background: repeating-linear-gradient(-45deg, #FFC400 0 10px, #1B1B1B 10px 20px);
     }
@@ -2356,6 +2356,15 @@
         <div class="ai-yazi-ekran" id="aiYaziEkran">
           <div class="ai-result-placeholder">Bir sokak adı söyleyin...</div>
         </div>
+      </div>
+    </div>
+
+    <div id="sikSorulanWrap" class="sonaramalar-wrap hidden">
+      <div class="sonaramalar-section">
+        <div class="sonaramalar-header">
+          <div class="sonaramalar-title">⭐ Sık Sorulanlar</div>
+        </div>
+        <div class="sonaramalar-chips" id="sikSorulanChips"></div>
       </div>
     </div>
 
@@ -4697,7 +4706,44 @@
       }
     }
 
+    const SIK_ANAHTAR = 'sokakBulucu_sikSorulanlar';
+
+    function sikSorulanlariGetir() {
+      try { return JSON.parse(localStorage.getItem(SIK_ANAHTAR)) || {}; } catch (e) { return {}; }
+    }
+
+    function sikSorulanSay(sokakAdi, mahalle) {
+      const sayac = sikSorulanlariGetir();
+      const k = sokakAdi.toLocaleLowerCase('tr');
+      sayac[k] = { sokak: sokakAdi, mahalle, adet: ((sayac[k] && sayac[k].adet) || 0) + 1 };
+      try { localStorage.setItem(SIK_ANAHTAR, JSON.stringify(sayac)); } catch (e) { /* sessizce geç */ }
+      sikSorulanlariGoster();
+    }
+
+    // En az 2 kez sorulan, en çok sorulan 5 sokak
+    function sikSorulanlariGoster() {
+      const liste = Object.values(sikSorulanlariGetir())
+        .filter(x => x.adet >= 2)
+        .sort((a, b) => b.adet - a.adet)
+        .slice(0, 5);
+      const wrap = document.getElementById('sikSorulanWrap');
+      const chips = document.getElementById('sikSorulanChips');
+      wrap.classList.toggle('hidden', !liste.length);
+      chips.innerHTML = '';
+      liste.forEach(item => {
+        const chip = document.createElement('button');
+        chip.className = 'chip-sonarama';
+        chip.innerHTML = `${escapeHtml(item.sokak)}<span class="chip-mahalle">${escapeHtml(item.mahalle)}</span>`;
+        chip.onclick = () => {
+          document.getElementById('sokakInput').value = item.sokak;
+          ara();
+        };
+        chips.appendChild(chip);
+      });
+    }
+
     function sonAramaEkle(sokakAdi, mahalle) {
+      sikSorulanSay(sokakAdi, mahalle);
       let liste = sonAramalariGetir();
       // Aynı sokak zaten listede varsa çıkar, en başa tekrar eklenecek
       liste = liste.filter(item => item.sokak.toLocaleLowerCase('tr') !== sokakAdi.toLocaleLowerCase('tr'));
@@ -5142,6 +5188,11 @@
         el.className = 'ay-sonuc' + (secenek.hata ? ' hata' : '');
         satir.appendChild(el);
         kutular.push(yazmaKutusuKur(el, m));
+        const renk = !secenek.hata && bolgeRengi([].concat(sonuc)[i]);
+        if (renk) {
+          el.style.borderBottom = '8px solid ' + renk;
+          el.style.paddingBottom = '0.25rem';
+        }
         if (!secenek.hata) satir.appendChild(haritaDugmesi(sokak, [].concat(sonuc)[i]));
       });
 
@@ -5399,6 +5450,12 @@
       return a;
     }
 
+    // Mahallenin bağlı olduğu bölgenin rengi
+    function bolgeRengi(m) {
+      const grup = mahalleGruplari.find(g => g.mahalleler.some(x => x.key === m || x.label === m));
+      return grup && grupRenkDegiskeni[grup.renk];
+    }
+
     function kargoEtiketiGoster(resultDiv, sokak, mahalleler) {
       yazmaIptal();
       resultDiv.innerHTML = `
@@ -5424,6 +5481,14 @@
 
       const kutular = [];
       kutular.push(yazmaKutusuKur(document.getElementById('keSokak'), sokak.toLocaleUpperCase('tr')));
+
+      // Üst şerit bölge rengini alır; sokak birden çok bölgedeyse şerit bölünür
+      const renkler = [...new Set(mahalleler.map(bolgeRengi).filter(Boolean))];
+      if (renkler.length) {
+        const pay = 100 / renkler.length;
+        resultDiv.querySelector('.ke-serit').style.background = 'linear-gradient(90deg, ' +
+          renkler.map((r, i) => `${r} ${i * pay}% ${(i + 1) * pay}%`).join(', ') + ')';
+      }
 
       const liste = document.getElementById('keMahalleler');
       mahalleler.forEach(m => {
@@ -6311,6 +6376,7 @@
     // "yükleniyor" iskeleti gösterilir (ilk açılışı daha profesyonel hissettirir);
     // Firebase'e bağlı değilsek doğrudan sabit veriyle gösterilir.
     sonAramalariGoster();
+    sikSorulanlariGoster();
 
     let firebaseIlkVeriGeldi = false;
 
