@@ -2072,6 +2072,7 @@
       align-items: center;
       gap: 0.5rem;
       max-width: 100%;
+      flex-wrap: wrap;
     }
 
     .ke-pin { color: var(--accent); flex: none; }
@@ -2228,6 +2229,19 @@
 
     @media (prefers-reduced-motion: reduce) {
       .x-ikon, .btn-clear svg, .ai-avatar-close svg { transition: none; }
+    }
+    .ke-harita {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      align-self: center;
+      flex: none;
+      width: 2.2rem;
+      height: 2.2rem;
+      font-size: 1.1rem;
+      text-decoration: none;
+      border: 1px solid var(--accent);
+      border-radius: 50%;
     }
   </style>
 </head>
@@ -2450,8 +2464,46 @@
     }
     paylasimSnapshotAl();
 
+    // Firebase anahtarlarında . # $ [ ] / kullanılamaz ("Bul.", "Cad." gibi adlar
+    // kaydı tamamen engelliyordu). Yazarken kodlayıp okurken geri çeviriyoruz.
+    function anahtarlariDonustur(x, f) {
+      if (Array.isArray(x)) return x.map(v => anahtarlariDonustur(v, f));
+      if (x && typeof x === 'object') {
+        const o = {};
+        Object.keys(x).forEach(k => { o[f(k)] = anahtarlariDonustur(x[k], f); });
+        return o;
+      }
+      return x;
+    }
+    const anahtarKodla = k => k.replace(/[%.#$\[\]\/]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0'));
+    const anahtarCoz = k => k.replace(/%(25|2E|23|24|5B|5D|2F)/g, (_, h) => String.fromCharCode(parseInt(h, 16)));
+
+    // Kayıt başarısız olursa kullanıcıya göster (sessizce kaybolmasın)
+    let kayitHatasiGosterildi = false;
+    function kayitHatasiBildir(e) {
+      console.error('Firebase yazma hatası:', e);
+      if (kayitHatasiGosterildi) return;
+      kayitHatasiGosterildi = true;
+      setTimeout(() => {
+        alert('⚠️ Değişiklik KAYDEDİLEMEDİ, sayfa yenilenince kaybolur.\n\nHata: ' + ((e && (e.code || e.message)) || e));
+        kayitHatasiGosterildi = false;
+      }, 100);
+    }
+
+    // Ortak verinin cihazdaki kopyası (internetsiz kullanım için)
+    const ONBELLEK_ANAHTAR = 'smb_ortakVeri';
+    let sunucuVerisiGeldi = false;
+
+    // Sunucudaki güncel veri gelmeden değişiklik yapılırsa buluttaki liste ezilebilir
+    function veriHazirMi() {
+      if (sunucuVerisiGeldi) return true;
+      alert('Ortak veri henüz yüklenmedi. İnternet bağlantınızı kontrol edip birkaç saniye sonra tekrar deneyin.');
+      return false;
+    }
+
     // Bir alanı hem yerel önbelleğe hem Firebase'e yazar
     function paylasimAlaniniKaydet(alan, deger) {
+      if (!veriHazirMi()) return;
       const onceki = paylasimSnapshot[alan];
       paylasimliVeri[alan] = deger;
       paylasimSnapshot[alan] = paylasimKopya(deger);
@@ -2459,7 +2511,11 @@
         try { degisiklikGunlugunaIsle(alan, onceki, deger); } catch (e) { console.warn('Günlük hatası:', e); }
       }
       if (firebaseAktif) {
-        paylasimRef.child(alan).set(deger).catch(e => console.error('Firebase yazma hatası:', e));
+        try {
+          paylasimRef.child(alan).set(anahtarlariDonustur(deger, anahtarKodla)).catch(kayitHatasiBildir);
+        } catch (e) {
+          kayitHatasiBildir(e);
+        }
       }
     }
 
@@ -4362,7 +4418,7 @@
     function sorgudanNumaraAyir(girdi) {
       const m = (girdi || '').toLocaleLowerCase('tr').trim()
         .replace(/\s+(numaralı|numarası|numara|no)$/, '');
-      const r = m.match(/^(.*?[^\d\s/\-(])\s+(?:no\s*[:.]?\s*)?(\d{1,4})$/);
+      const r = m.match(/^(.*?[^\d\s/\-(])\s+(?:(?:numara|no)\s*[:.]?\s*)?(\d{1,4})$/);
       if (!r) return null;
       return { taban: r[1].trim(), numara: Number(r[2]) };
     }
@@ -4389,7 +4445,15 @@
         const kural = numaraKuraliCikar(key);
         if (kural && tabanAnahtari(kural.taban) === hedef) adaylar.push({ key, kural });
       });
-      if (!adaylar.length) return null;
+      // Numara aralığı kaydı olmayan sokak: sokağı numarasız bul, numarayı sonuçta ve haritada koru
+      if (!adaylar.length) {
+        const key = sokakAnahtarBul(sorgu.taban);
+        if (!key) return null;
+        return {
+          gosterimAdi: capitalizeSokak(key + ' ' + sorgu.numara),
+          mahalleler: [].concat(sokaklar[key])
+        };
+      }
 
       const gosterimAdi = capitalizeSokak(sorgu.taban + ' ' + sorgu.numara);
       const uyanlar = adaylar.filter(a => kuralUyuyorMu(a.kural, sorgu.numara));
@@ -4762,7 +4826,7 @@
         return `
           <div class="autocomplete-item" data-idx="${i}" onmousedown="autocompleteSec(${i})">
             <span class="autocomplete-ad">${vurguluMetin(gosterimAdi, qLower)}</span>
-            <span class="autocomplete-mahalle">${Array.isArray(sokaklar[key]) ? sokaklar[key].join(', ') : sokaklar[key]}</span>
+            <span class="autocomplete-mahalle">${escapeHtml([].concat(sokaklar[key]).join(', '))}</span>
           </div>
         `;
       }).join('');
@@ -5073,11 +5137,12 @@
       satir.appendChild(kSokak);
       const kutular = [yazmaKutusuKur(kSokak, sokak)];
 
-      sonuclar.forEach(m => {
+      sonuclar.forEach((m, i) => {
         const el = document.createElement('div');
         el.className = 'ay-sonuc' + (secenek.hata ? ' hata' : '');
         satir.appendChild(el);
         kutular.push(yazmaKutusuKur(el, m));
+        if (!secenek.hata) satir.appendChild(haritaDugmesi(sokak, [].concat(sonuc)[i]));
       });
 
       daktiloYaz(kutular, 30, () => {
@@ -5317,6 +5382,23 @@
       return d.slice(0, 3) + ' ' + d.slice(3, 6) + ' ' + d.slice(6, 9);
     }
 
+    // Haritada göster simgesi. Mahalle adının sonundaki bölüm numarası aramaya katılmaz.
+    const IZMIT_MAHALLELERI = ['körfez', 'karabaş', 'tepecik', 'ömerağa'];
+    function haritaDugmesi(sokak, mahalle) {
+      const ad = mahalle.replace(/\s+\d+$/, '').trim();
+      const ilce = IZMIT_MAHALLELERI.includes(ad.toLocaleLowerCase('tr')) ? 'İzmit' : 'Kartepe';
+      const a = document.createElement('a');
+      a.className = 'ke-harita';
+      a.textContent = '🗺️';
+      a.title = 'Haritada göster';
+      a.setAttribute('aria-label', ad + ' mahallesinde haritada göster');
+      a.target = '_blank';
+      a.rel = 'noopener';
+      a.href = 'https://www.google.com/maps/search/?api=1&query=' +
+        encodeURIComponent(sokak + ', ' + ad + ' Mahallesi, ' + ilce + ', Kocaeli');
+      return a;
+    }
+
     function kargoEtiketiGoster(resultDiv, sokak, mahalleler) {
       yazmaIptal();
       resultDiv.innerHTML = `
@@ -5351,6 +5433,8 @@
         const metinEl = document.createElement('span');
         metinEl.className = 'ke-mahalle';
         satir.appendChild(metinEl);
+
+        satir.appendChild(haritaDugmesi(sokak, m));
         liste.appendChild(satir);
         kutular.push(yazmaKutusuKur(metinEl, m));
       });
@@ -5649,7 +5733,7 @@
 
         const title = document.createElement('div');
         title.className = 'grup-card-title';
-        title.innerHTML = `<span class="grup-dot"></span>${grup.ad || 'Bölge ' + (idx + 1)}`;
+        title.innerHTML = `<span class="grup-dot"></span>${escapeHtml(String(grup.ad || 'Bölge ' + (idx + 1)))}`;
         card.appendChild(title);
 
         const btnWrap = document.createElement('div');
@@ -5741,7 +5825,7 @@
         const kart = document.createElement('div');
         kart.className = 'modal-kisi-kart';
         kart.innerHTML = `
-          <div class="modal-kisi-ad">${grup.ad || 'Bölge ' + (idx + 1)}</div>
+          <div class="modal-kisi-ad">${escapeHtml(String(grup.ad || 'Bölge ' + (idx + 1)))}</div>
           <div class="modal-kisi-sayi">${grup.mahalleler.length} mahalle</div>
         `;
         kart.onclick = () => yonetimBolgeSec(idx);
@@ -5784,7 +5868,7 @@
         const kart = document.createElement('div');
         kart.className = 'modal-kisi-kart';
         kart.innerHTML = `
-          <div class="modal-kisi-ad">${label}</div>
+          <div class="modal-kisi-ad">${escapeHtml(String(label))}</div>
           <div class="modal-kisi-sayi">${sayi} sokak</div>
         `;
         kart.onclick = () => yonetimMahalleSec(key, label);
@@ -5973,7 +6057,7 @@
         const kart = document.createElement('div');
         kart.className = 'modal-kisi-kart modal-kisi-kart-silinebilir';
         kart.innerHTML = `
-          <div class="modal-kisi-ad">${grup.ad || 'Bölge ' + (idx + 1)}</div>
+          <div class="modal-kisi-ad">${escapeHtml(String(grup.ad || 'Bölge ' + (idx + 1)))}</div>
           <div class="modal-kisi-sayi">${grup.mahalleler.length} mahalle</div>
         `;
         kart.onclick = () => bolgeYonetimMahalleEkraniCiz(grup.id);
@@ -6230,8 +6314,12 @@
 
     let firebaseIlkVeriGeldi = false;
 
+    let onbellek = null;
+    try { onbellek = JSON.parse(localStorage.getItem(ONBELLEK_ANAHTAR)); } catch (e) { /* bozuksa yok say */ }
+    if (onbellek) paylasimVeriGuncellendi(onbellek);
+
     if (firebaseAktif) {
-      mahalleIskeletGoster();
+      if (!onbellek) mahalleIskeletGoster();
 
       // Firebase makul sürede yanıt vermezse (yavaş bağlantı, izin hatası vb.)
       // kullanıcıyı iskelet ekranda bırakmamak için sabit veriyle geri düşülür
@@ -6243,15 +6331,19 @@
       // başka bir kullanıcı ekleme/kaldırma yaptığında ekran otomatik güncellenir
       paylasimRef.on('value', (snapshot) => {
         firebaseIlkVeriGeldi = true;
-        paylasimVeriGuncellendi(snapshot.val());
+        sunucuVerisiGeldi = true;
+        const veri = anahtarlariDonustur(snapshot.val(), anahtarCoz);
+        try { localStorage.setItem(ONBELLEK_ANAHTAR, JSON.stringify(veri || {})); } catch (e) { /* yer yoksa önemsiz */ }
+        paylasimVeriGuncellendi(veri);
       }, (err) => {
         console.error('Firebase okuma hatası:', err);
+        alert('⚠️ Ortak veri okunamadı; eklenen sokaklar görünmez.\n\nHata: ' + (err.code || err.message));
         if (!firebaseIlkVeriGeldi) {
           firebaseIlkVeriGeldi = true;
           mahalleButonlariOlustur();
         }
       });
-    } else {
+    } else if (!onbellek) {
       mahalleButonlariOlustur();
     }
 
@@ -6490,6 +6582,7 @@
     }
 
     function sifreliAc(islem) {
+      if (!veriHazirMi()) return;
       if (yetkiVarMi()) { islem(); return; }
       sifreBekleyenIslem = islem;
       let ov = document.getElementById('sifreOverlay');
